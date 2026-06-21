@@ -106,6 +106,39 @@ async def test_collect_upstream_result() -> None:
     assert result["finished"] is True
 
 
+async def test_collect_upstream_result_surfaces_error() -> None:
+    """When the upstream embeds an error event (e.g. 429), it should be surfaced."""
+    error_stream = (
+        b'data: {"status":"Thinking..."}\n\n'
+        b'data: {"error":"Request failed with status code 429"}\n\n'
+    )
+    result = await collect_upstream_result(_aiter(error_stream))
+    assert result["error"] == "Request failed with status code 429"
+    assert result["text"] == ""
+
+
+async def test_openai_chat_stream_bytes_surfaces_upstream_error() -> None:
+    """OpenAI streaming clients should see an error chunk, not an empty stream."""
+    error_stream = b'data: {"error":"Request failed with status code 429"}\n\n'
+    chunks = [c async for c in openai_chat_stream_bytes(_aiter(error_stream), "gateway-gpt-5")]
+    raw = b"".join(chunks).decode("utf-8")
+    assert '"error"' in raw
+    assert "upstream_429" in raw
+    assert "[DONE]" in raw
+
+
+async def test_anthropic_message_stream_bytes_surfaces_upstream_error() -> None:
+    """Anthropic streaming clients should see an error event."""
+    from app.compat import anthropic_message_stream_bytes
+
+    error_stream = b'data: {"error":"Request failed with status code 429"}\n\n'
+    chunks = [c async for c in anthropic_message_stream_bytes(_aiter(error_stream), "gateway-claude-opus-4-7")]
+    raw = b"".join(chunks).decode("utf-8")
+    assert "event: error" in raw
+    assert "overloaded_error" in raw
+    assert "Request failed with status code 429" in raw
+
+
 async def test_openai_chat_stream_bytes_emits_standard_chunks() -> None:
     chunks = [c async for c in openai_chat_stream_bytes(_aiter(UPSTREAM_SSE), "gateway-gpt-4o")]
     raw = b"".join(chunks).decode("utf-8")

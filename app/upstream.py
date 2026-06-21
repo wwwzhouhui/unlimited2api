@@ -233,6 +233,16 @@ async def collect_chat(settings: Settings, _unused_token: str, payload: dict[str
             await client.aclose()
 
     result, _ = await with_retry(settings, run)
+
+    # Surface upstream-embedded SSE errors (e.g. "Request failed with status
+    # code 429") to the client as 502 instead of returning an empty 200.
+    upstream_error = result.get("error")
+    if upstream_error:
+        status_code = 429 if "429" in upstream_error else 502
+        raise HTTPException(
+            status_code=status_code,
+            detail=f"Upstream error: {upstream_error}",
+        )
     return result
 
 

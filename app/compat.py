@@ -238,11 +238,22 @@ async def iter_upstream_events(byte_stream: AsyncIterator[bytes]) -> AsyncIterat
 
 
 async def collect_upstream_result(byte_stream: AsyncIterator[bytes]) -> dict[str, Any]:
-    """Consume an upstream SSE stream and aggregate it into text + finish reason."""
+    """Consume an upstream SSE stream and aggregate it into text + finish reason.
+
+    Also surfaces any ``error`` event embedded in the stream (e.g. unlimited.surf
+    returns ``data: {"error": "Request failed with status code 429"}`` inside an
+    HTTP 200 SSE response). Callers should check the returned dict's ``error``
+    key and translate it to an HTTP error response so clients see the real cause
+    instead of an empty 200.
+    """
     text_parts: list[str] = []
     finish_reason = "stop"
     seen_finish = False
+    upstream_error: str | None = None
     async for event in iter_upstream_events(byte_stream):
+        if event.get("error"):
+            upstream_error = str(event["error"])
+            continue
         delta = event.get("delta")
         if isinstance(delta, str) and delta:
             text_parts.append(delta)
@@ -250,11 +261,14 @@ async def collect_upstream_result(byte_stream: AsyncIterator[bytes]) -> dict[str
             seen_finish = True
             if event.get("reason"):
                 finish_reason = str(event["reason"])
-    return {
+    result: dict[str, Any] = {
         "text": "".join(text_parts),
         "finish_reason": finish_reason,
         "finished": seen_finish,
     }
+    if upstream_error:
+        result["error"] = upstream_error
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -405,6 +419,23 @@ async def openai_chat_stream_bytes(
     yield _sse_data(delta_chunk({"role": "assistant", "content": ""}, None))
     finished = False
     async for event in iter_upstream_events(byte_stream):
+        if event.get("error"):
+            # Embed the upstream error in an OpenAI-style error chunk so the
+            # client sees the real cause (e.g. 429) instead of an empty stream.
+            yield _sse_data({
+                "id": chat_id,
+                "object": "chat.completion.chunk",
+                "created": created,
+                "model": model or "",
+                "choices": [{"index": 0, "delta": {}, "finish_reason": "error"}],
+                "error": {
+                    "message": f"Upstream error: {event['error']}",
+                    "type": "upstream_error",
+                    "code": "upstream_429" if "429" in str(event["error"]) else "upstream_error",
+                },
+            })
+            yield b"data: [DONE]\n\n"
+            return
         delta = event.get("delta")
         if isinstance(delta, str) and delta:
             yield _sse_data(delta_chunk({"content": delta}, None))
@@ -445,6 +476,20 @@ async def anthropic_message_stream_bytes(
     )
     finish_reason: str | None = None
     async for event in iter_upstream_events(byte_stream):
+        if event.get("error"):
+            # Surface upstream error as an Anthropic error event so the client
+            # can display the real cause (e.g. 429) instead of a silent stream.
+            yield _sse_event(
+                "error",
+                {
+                    "type": "error",
+                    "error": {
+                        "type": "overloaded_error" if "429" in str(event["error"]) else "api_error",
+                        "message": f"Upstream error: {event['error']}",
+                    },
+                },
+            )
+            return
         delta = event.get("delta")
         if isinstance(delta, str) and delta:
             yield _sse_event(
@@ -517,6 +562,27 @@ async def responses_stream_bytes(
         },
     )
     async for event in iter_upstream_events(byte_stream):
+        if event.get("error"):
+            # Surface upstream error as a failed response event so the client
+            # can display the real cause (e.g. 429) instead of an empty stream.
+            yield _sse_event(
+                "response.failed",
+                {
+                    "type": "response.failed",
+                    "response": {
+                        "id": response_id,
+                        "object": "response",
+                        "created_at": created,
+                        "status": "failed",
+                        "model": model or "",
+                        "error": {
+                            "code": "upstream_429" if "429" in str(event["error"]) else "upstream_error",
+                            "message": f"Upstream error: {event['error']}",
+                        },
+                    },
+                },
+            )
+            return
         delta = event.get("delta")
         if isinstance(delta, str) and delta:
             yield _sse_event(
