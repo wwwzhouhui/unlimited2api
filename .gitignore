@@ -1,0 +1,17 @@
+__pycache__/
+*.pyc
+.venv/
+.venv-linux/
+*.egg-info/
+.pytest_cache/
+data/
+admin-static/
+admin-ui/node_modules/
+admin-ui/dist/
+
+.env
+.env.*
+*.env.backup.*
+
+.ipynb_checkpoints/
+.claude/

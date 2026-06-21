@@ -1,0 +1,39 @@
+version: '3.8'
+
+# unlimited2api - OpenAI/Anthropic 兼容代理 + Web 管理端
+#
+# 使用方法：
+#   1. 复制 .env.example 为 .env 并填写配置
+#   2. docker compose up -d
+#   3. 访问 http://localhost:8000/admin/ 进入管理端
+
+services:
+  unlimited2api:
+    image: wwwzhouhui569/unlimited2api:latest
+    container_name: unlimited2api
+    restart: unless-stopped
+    environment:
+      - UPSTREAM_BASE_URL=${UPSTREAM_BASE_URL:-https://unlimited.surf}
+      - UNLIMITED_SURF_API_KEY=${UNLIMITED_SURF_API_KEY:-}
+      - WORKER_API_KEY=${WORKER_API_KEY:-}
+      - REQUEST_TIMEOUT_SECONDS=${REQUEST_TIMEOUT_SECONDS:-120}
+      - CORS_ALLOW_ORIGINS=${CORS_ALLOW_ORIGINS:-*}
+      - DATA_DIR=/app/data
+      - SECRET_KEY=${SECRET_KEY:-change-this-to-a-random-string}
+      - ADMIN_TOKEN_TTL_SECONDS=${ADMIN_TOKEN_TTL_SECONDS:-3600}
+      - LOG_RETENTION_DAYS=${LOG_RETENTION_DAYS:-30}
+    volumes:
+      # 持久化 SQLite 数据库（Key 配置、日志等）
+      - unlimited2api-data:/app/data
+    ports:
+      - "${PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 5s
+
+volumes:
+  unlimited2api-data:
+    driver: local
